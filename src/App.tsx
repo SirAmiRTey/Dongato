@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/set-state-in-effect */
 import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   PlusCircle,
@@ -24,6 +25,7 @@ import type {
   ActivityLog,
   ExpenseCategory,
   AuthUser,
+  SettlementMode,
 } from './types';
 import {
   initialRoom,
@@ -38,6 +40,13 @@ import {
   formatToman,
   toPersianDigits,
 } from './lib/calculations';
+import {
+  areRoomsEqual,
+  areMembersEqual,
+  areExpensesEqual,
+  areSettlementsEqual,
+  areActivityLogsEqual,
+} from './lib/equality';
 import {
   fetchRoomBundle,
   fetchUserRooms,
@@ -122,11 +131,16 @@ export function App() {
     }, 3500);
   }, []);
 
-  // Sync session changes to localStorage
-  const handleSetCurrentUser = (userId: string) => {
+  // Sync session changes to localStorage (memoized & stable)
+  const handleSetCurrentUser = useCallback((userId: string) => {
     setCurrentUserId(userId);
     localStorage.setItem(STORAGE_KEYS.MEMBER_ID, userId);
-  };
+  }, []);
+
+  const currentUserIdRef = useRef<string>(currentUserId);
+  useEffect(() => {
+    currentUserIdRef.current = currentUserId;
+  }, [currentUserId]);
 
   // Auth state listener
   useEffect(() => {
@@ -161,12 +175,16 @@ export function App() {
   const latestFetchIdRef = useRef<number>(0);
   const isMutatingRef = useRef<boolean>(false);
   const lastMutationTimeRef = useRef<number>(0);
+  const isInitialLoadDoneRef = useRef<boolean>(false);
 
-  // Load Room Data
+  // Load Room Data with state preservation and deep equality guards
   const loadRoom = useCallback(
     async (roomIdToLoad: string, silent = false) => {
       const fetchId = ++latestFetchIdRef.current;
-      if (!silent) setIsLoadingBundle(true);
+      // Only show full loading spinner on initial boot before room data is populated
+      if (!silent && !isInitialLoadDoneRef.current) {
+        setIsLoadingBundle(true);
+      }
       try {
         const bundle = await fetchRoomBundle(roomIdToLoad);
 
@@ -175,8 +193,9 @@ export function App() {
           return bundle;
         }
 
-        setRoom(bundle.room);
-        setMembers(bundle.members);
+        // Apply state updates ONLY if data changed (equality guards prevent cascade re-renders)
+        setRoom((prev) => (areRoomsEqual(prev, bundle.room) ? prev : bundle.room));
+        setMembers((prev) => (areMembersEqual(prev, bundle.members) ? prev : bundle.members));
 
         // Merge server expenses with any pending/optimistic local expenses to avoid flickering
         setExpenses((prevExpenses) => {
@@ -184,19 +203,31 @@ export function App() {
           const pendingOptimistic = prevExpenses.filter(
             (e) => e.id.startsWith('temp-') && !serverIds.has(e.id)
           );
-          return [...pendingOptimistic, ...bundle.expenses];
+          const nextExpenses = [...pendingOptimistic, ...bundle.expenses];
+          return areExpensesEqual(prevExpenses, nextExpenses) ? prevExpenses : nextExpenses;
         });
 
-        setSettlements(bundle.settlements);
-        setActivityLogs(bundle.activityLogs);
+        setSettlements((prev) =>
+          areSettlementsEqual(prev, bundle.settlements) ? prev : bundle.settlements
+        );
+        setActivityLogs((prev) =>
+          areActivityLogsEqual(prev, bundle.activityLogs) ? prev : bundle.activityLogs
+        );
 
+        // Active Member Selection Guard: only change currentUserId if active user is NOT present in room members
+        const activeUserId = currentUserIdRef.current;
+        const currentMemberValid = bundle.members.some((m) => m.id === activeUserId);
         const savedMemberId = localStorage.getItem(STORAGE_KEYS.MEMBER_ID);
-        const memberExists = bundle.members.some((m) => m.id === currentUserId || m.id === savedMemberId);
-        if (savedMemberId && bundle.members.some((m) => m.id === savedMemberId)) {
-          handleSetCurrentUser(savedMemberId);
-        } else if (!memberExists && bundle.members.length > 0) {
-          handleSetCurrentUser(bundle.members[0].id);
+
+        if (!currentMemberValid) {
+          if (savedMemberId && bundle.members.some((m) => m.id === savedMemberId)) {
+            handleSetCurrentUser(savedMemberId);
+          } else if (bundle.members.length > 0) {
+            handleSetCurrentUser(bundle.members[0].id);
+          }
         }
+
+        isInitialLoadDoneRef.current = true;
         return bundle;
       } catch (err: unknown) {
         if (!silent && fetchId === latestFetchIdRef.current) {
@@ -204,14 +235,13 @@ export function App() {
         }
         throw err;
       } finally {
-        if (!silent && fetchId === latestFetchIdRef.current) {
+        if (fetchId === latestFetchIdRef.current) {
           setIsLoadingBundle(false);
         }
       }
     },
-    [currentUserId, showToast]
+    [showToast, handleSetCurrentUser]
   );
-
 
   // Manual refresh triggered by user from RoomHeader (calls fetchRoomBundle & fetchUserRooms)
   const handleManualRefresh = useCallback(async () => {
@@ -221,7 +251,7 @@ export function App() {
       const p2 = authUser ? refreshUserRooms(authUser) : Promise.resolve([]);
       await Promise.all([p1, p2]);
       showToast('اطلاعات اتاق با موفقیت به‌روزرسانی شد.', 'info');
-    } catch (_err: unknown) {
+    } catch {
       showToast('خطا در به‌روزرسانی اطلاعات اتاق', 'error');
     }
   }, [room.id, loadRoom, authUser, refreshUserRooms, showToast]);
@@ -256,9 +286,9 @@ export function App() {
         }
       });
     }
-  }, [authUser, refreshUserRooms, loadRoom]);
+  }, [authUser, refreshUserRooms, loadRoom, handleSetCurrentUser]);
 
-  // URL ?join=CODE detection & Initial Room Loading
+  // URL ?join=CODE detection & Initial Room Loading (Executed strictly once on mount)
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
     const joinParam = searchParams.get('join');
@@ -269,7 +299,8 @@ export function App() {
 
     const savedRoomId = localStorage.getItem(STORAGE_KEYS.ROOM_ID) || initialRoom.id;
     loadRoom(savedRoomId).catch(() => {});
-  }, [loadRoom]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const isAnyModalOpen =
     isAddExpenseOpen ||
@@ -281,13 +312,14 @@ export function App() {
     isAuthModalOpen ||
     isProfileModalOpen;
 
-
   // Background polling & Window focus auto-refresh (supports self-hosted deployments without Realtime)
+  const lastFocusFetchRef = useRef<number>(0);
+
   useEffect(() => {
     // Pause background polling when an interactive modal is open
     if (!room.id || isAnyModalOpen) return;
 
-    // Smart 12-second polling interval when document is visible and no modal is active
+    // Smart 15-second polling interval when document is visible and no modal is active
     const intervalId = setInterval(() => {
       const isRecentlyMutated = Date.now() - lastMutationTimeRef.current < 4000;
       if (
@@ -298,12 +330,15 @@ export function App() {
       ) {
         loadRoom(room.id, true).catch(() => {});
       }
-    }, 12000);
+    }, 15000);
 
-    // Immediate refetch when user focuses/switches back to the tab (if no modal is open)
+    // Throttled refetch when user focuses/switches back to the tab (at most once every 30s)
     const handleFocus = () => {
-      const isRecentlyMutated = Date.now() - lastMutationTimeRef.current < 4000;
-      if (!isAnyModalOpen && !isMutatingRef.current && !isRecentlyMutated) {
+      const now = Date.now();
+      const isRecentlyMutated = now - lastMutationTimeRef.current < 4000;
+      const isRecentlyFetched = now - lastFocusFetchRef.current < 30000;
+      if (!isAnyModalOpen && !isMutatingRef.current && !isRecentlyMutated && !isRecentlyFetched) {
+        lastFocusFetchRef.current = now;
         loadRoom(room.id, true).catch(() => {});
         if (authUser) {
           refreshUserRooms(authUser).catch(() => {});
@@ -394,10 +429,21 @@ export function App() {
 
   const isAdmin = Boolean(currentUser.isAdmin);
 
-  // Derive Pairwise direct balances for the active user
+  // Settlement mode: 'simplified' (Min-Cash-Flow cycle elimination) or 'direct' (Strict Bilateral)
+  const [settlementMode, setSettlementMode] = useState<SettlementMode>(() => {
+    const saved = localStorage.getItem('dongato_settlement_mode');
+    return saved === 'direct' ? 'direct' : 'simplified';
+  });
+
+  const handleToggleSettlementMode = useCallback((mode: SettlementMode) => {
+    setSettlementMode(mode);
+    localStorage.setItem('dongato_settlement_mode', mode);
+  }, []);
+
+  // Derive Pairwise balances for the active user (honoring selected settlementMode)
   const pairwiseBalances = useMemo(() => {
-    return computePairwiseBalances(currentUserId, members, expenses, settlements);
-  }, [currentUserId, members, expenses, settlements]);
+    return computePairwiseBalances(currentUserId, members, expenses, settlements, settlementMode);
+  }, [currentUserId, members, expenses, settlements, settlementMode]);
 
   // Derive High-level summary (Total Lent, Total Owed, Net Balance)
   const userSummary = useMemo(() => {
@@ -746,14 +792,20 @@ export function App() {
           </div>
         )}
 
-        {/* Loading Spinner Indicator */}
-        {isLoadingBundle ? (
-          <div className="flex flex-col items-center justify-center p-16 space-y-3">
+        {/* Loading Spinner Indicator (only on cold initial boot without existing data) */}
+        {isLoadingBundle && (!room?.id || members.length === 0) ? (
+          <div className="flex flex-col items-center justify-center p-16 space-y-3 min-h-[50vh]">
             <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
             <span className="text-xs text-slate-400 font-medium">در حال دریافت داده‌های اتاق...</span>
           </div>
         ) : (
           <>
+            {/* Subtle top indicator if background refresh is active */}
+            {isLoadingBundle && (
+              <div className="fixed top-0 left-0 right-0 h-0.5 bg-emerald-500/20 overflow-hidden z-50">
+                <div className="h-full bg-emerald-400 animate-pulse w-full" />
+              </div>
+            )}
             {/* Hero Balance Cards */}
             <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {/* Net Balance Card */}
@@ -870,11 +922,13 @@ export function App() {
               onRejectSettlement={handleRejectSettlement}
             />
 
-            {/* Pairwise Bilateral Balances */}
+            {/* Pairwise Balances (Simplified Min-Cash-Flow or Direct P2P) */}
             <PairwiseBreakdown
               pairwiseBalances={pairwiseBalances}
               members={members}
               onSettleWithMember={handleOpenSettleWithMember}
+              settlementMode={settlementMode}
+              onToggleSettlementMode={handleToggleSettlementMode}
             />
 
             {/* Tabs: Expenses vs Activity vs Members */}

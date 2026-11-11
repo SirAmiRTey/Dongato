@@ -1,4 +1,13 @@
-import type { Member, Expense, Settlement, PairwiseBalance, UserBalanceSummary, Split, SimplifiedDebt } from '../types';
+import type {
+  Member,
+  Expense,
+  Settlement,
+  PairwiseBalance,
+  UserBalanceSummary,
+  Split,
+  SimplifiedDebt,
+  SettlementMode,
+} from '../types';
 
 /**
  * Converts English digits to Persian numerals
@@ -195,32 +204,140 @@ export function computeBilateralDebts(
 }
 
 // Compatibility export
-export const computeSimplifiedDebts = computeBilateralDebts;
+export const computeBilateralDebtsExport = computeBilateralDebts;
 
 /**
- * Computes strictly bilateral (pairwise) net balances between current user and all other room members.
- * 
- * Bilateral Netting Invariants:
- * 1. Strict Direct Pairwise Netting: Only expenses and confirmed settlements directly between
- *    User A and User B are factored in. Debts are NEVER pooled, merged, or transferred across other room members.
- * 2. If User A owes User B 208k, and User B owes User A 100k, the output must strictly be a single net debt:
- *    User A owes User B 108k (amount: -108000, status: 'you_owe').
- * 3. Only confirmed settlements affect balance.
+ * Computes simplified debts using the Min-Cash-Flow algorithm.
+ * 1. Computes net balance for every member.
+ * 2. Members with 0 net balance (including debt cycles like 1 -> 2 -> 3 -> 1) are eliminated.
+ * 3. Greedily matches largest debtors with largest creditors to minimize total transactions across the room.
+ */
+export function computeMinCashFlowDebts(
+  members: Member[],
+  expenses: Expense[],
+  settlements: Settlement[]
+): SimplifiedDebt[] {
+  const memberMap = new Map<string, Member>(members.map((m) => [m.id, m]));
+  const netBalances = computeMemberNetBalances(members, expenses, settlements);
+
+  // Collect non-zero debtors and creditors
+  const debtors: { memberId: string; amount: number }[] = [];
+  const creditors: { memberId: string; amount: number }[] = [];
+
+  for (const [memberId, balance] of netBalances.entries()) {
+    const rounded = Math.round(balance);
+    if (rounded < 0) {
+      debtors.push({ memberId, amount: Math.abs(rounded) });
+    } else if (rounded > 0) {
+      creditors.push({ memberId, amount: rounded });
+    }
+  }
+
+  // Sort descending by amount for optimal greedy matching
+  debtors.sort((a, b) => b.amount - a.amount);
+  creditors.sort((a, b) => b.amount - a.amount);
+
+  const simplifiedDebts: SimplifiedDebt[] = [];
+  let dIdx = 0;
+  let cIdx = 0;
+
+  while (dIdx < debtors.length && cIdx < creditors.length) {
+    const debtor = debtors[dIdx];
+    const creditor = creditors[cIdx];
+
+    const settleAmount = Math.min(debtor.amount, creditor.amount);
+
+    if (settleAmount > 0) {
+      const debtorMember = memberMap.get(debtor.memberId);
+      const creditorMember = memberMap.get(creditor.memberId);
+
+      simplifiedDebts.push({
+        debtorId: debtor.memberId,
+        debtorName: debtorMember?.name || 'نامشخص',
+        creditorId: creditor.memberId,
+        creditorName: creditorMember?.name || 'نامشخص',
+        amount: settleAmount,
+      });
+
+      debtor.amount -= settleAmount;
+      creditor.amount -= settleAmount;
+    }
+
+    if (debtor.amount <= 0) {
+      dIdx++;
+    }
+    if (creditor.amount <= 0) {
+      cIdx++;
+    }
+  }
+
+  return simplifiedDebts;
+}
+
+// Canonical export for simplified debts
+export const computeSimplifiedDebts = computeMinCashFlowDebts;
+
+/**
+ * Computes pairwise balances between current user and all other room members.
+ * Supports two settlement architectures:
+ * - 'simplified' (Default / Min-Cash-Flow): Eliminates debt cycles and minimizes group transactions.
+ * - 'direct' (Strict Bilateral): Shows exact direct shared expenses only between the pair.
  *
  * @param currentUserId - The user whose perspective we are calculating from
  * @param members - All room members
  * @param expenses - All room expenses
  * @param settlements - All room settlements
+ * @param mode - 'simplified' | 'direct'
  */
 export function computePairwiseBalances(
   currentUserId: string,
   members: Member[],
   expenses: Expense[],
-  settlements: Settlement[]
+  settlements: Settlement[],
+  mode: SettlementMode = 'simplified'
 ): PairwiseBalance[] {
-  // Exclude current user from pairwise list
   const otherMembers = members.filter((m) => m.id !== currentUserId);
 
+  if (mode === 'simplified') {
+    const simplifiedDebts = computeMinCashFlowDebts(members, expenses, settlements);
+
+    return otherMembers.map((member) => {
+      // Find if this member owes current user in simplified graph
+      const owesYou = simplifiedDebts.find(
+        (d) => d.debtorId === member.id && d.creditorId === currentUserId
+      );
+
+      // Find if current user owes this member in simplified graph
+      const youOwe = simplifiedDebts.find(
+        (d) => d.debtorId === currentUserId && d.creditorId === member.id
+      );
+
+      let netBalance = 0;
+      let status: 'owes_you' | 'you_owe' | 'settled' = 'settled';
+
+      if (owesYou && owesYou.amount > 0) {
+        netBalance = owesYou.amount;
+        status = 'owes_you';
+      } else if (youOwe && youOwe.amount > 0) {
+        netBalance = -youOwe.amount;
+        status = 'you_owe';
+      }
+
+      return {
+        memberId: member.id,
+        memberName: member.name,
+        memberAvatar: member.avatarUrl,
+        memberColor: member.color,
+        memberIsActive: member.isActive,
+        cardNumber: member.cardNumber,
+        bankName: member.bankName,
+        amount: netBalance,
+        status,
+      };
+    });
+  }
+
+  // mode === 'direct': Strictly direct bilateral pairwise netting
   return otherMembers.map((member) => {
     let currentPaidForMember = 0;
     let memberPaidForCurrent = 0;
@@ -256,10 +373,6 @@ export function computePairwiseBalances(
       }
     }
 
-    // Net bilateral balance between current user and this member:
-    // > 0: Member owes current user
-    // < 0: Current user owes member
-    // = 0: Settled
     const netBalance = Math.round(
       (currentPaidForMember + currentSettledToMember) - (memberPaidForCurrent + memberSettledToCurrent)
     );
@@ -310,9 +423,9 @@ export function computeUserSummary(pairwiseBalances: PairwiseBalance[]): UserBal
 
 /**
  * Splits an expense equally among selected members, ensuring the exact total
- * is matched without loss due to rounding.
+ * is matched without loss due to integer division.
  */
-export function calculateSplitShares(
+export function calculateEqualSplits(
   totalAmount: number,
   selectedMemberIds: string[]
 ): Split[] {
@@ -338,4 +451,183 @@ export function calculateSplitShares(
       percentage,
     };
   });
+}
+
+// Compatibility export
+export const calculateSplitShares = calculateEqualSplits;
+
+/**
+ * Validates and computes exact amount splits.
+ * Checks that the sum of exact amounts precisely matches totalAmount.
+ */
+export function calculateExactSplits(
+  totalAmount: number,
+  memberAmounts: Record<string, number>
+): {
+  splits: Split[];
+  totalAllocated: number;
+  remaining: number;
+  isValid: boolean;
+} {
+  const memberIds = Object.keys(memberAmounts);
+  let totalAllocated = 0;
+
+  for (const id of memberIds) {
+    totalAllocated += Math.max(0, Math.round(memberAmounts[id] || 0));
+  }
+
+  const remaining = totalAmount - totalAllocated;
+  const isValid = totalAmount > 0 && remaining === 0;
+
+  const splits: Split[] = memberIds
+    .filter((id) => (memberAmounts[id] || 0) > 0)
+    .map((memberId) => {
+      const amount = Math.max(0, Math.round(memberAmounts[memberId] || 0));
+      const percentage = totalAmount > 0 ? Number(((amount / totalAmount) * 100).toFixed(1)) : 0;
+      return {
+        memberId,
+        amount,
+        percentage,
+        isFixed: true,
+      };
+    });
+
+  return {
+    splits,
+    totalAllocated,
+    remaining,
+    isValid,
+  };
+}
+
+/**
+ * Computes splits based on percentages entered by the user.
+ * Validates that percentages sum to 100% and cleanly distributes single-toman
+ * rounding remainders to prevent financial discrepancy.
+ */
+export function calculatePercentageSplits(
+  totalAmount: number,
+  memberPercentages: Record<string, number>
+): {
+  splits: Split[];
+  totalPercentage: number;
+  isValid: boolean;
+} {
+  const memberIds = Object.keys(memberPercentages);
+  let totalPercentage = 0;
+
+  for (const id of memberIds) {
+    totalPercentage += memberPercentages[id] || 0;
+  }
+
+  // Rounded to 2 decimals for floating point tolerance (e.g. 33.33 + 33.33 + 33.34 = 100)
+  const isValid = totalAmount > 0 && Math.abs(totalPercentage - 100) < 0.05;
+
+  if (!isValid || totalAmount <= 0) {
+    const rawSplits: Split[] = memberIds
+      .filter((id) => (memberPercentages[id] || 0) > 0)
+      .map((memberId) => {
+        const pct = memberPercentages[memberId] || 0;
+        const amount = Math.round((totalAmount * pct) / 100);
+        return {
+          memberId,
+          amount,
+          percentage: pct,
+        };
+      });
+    return { splits: rawSplits, totalPercentage, isValid: false };
+  }
+
+  // Calculate base amounts and track fractional remainders
+  const allocations = memberIds
+    .filter((id) => (memberPercentages[id] || 0) > 0)
+    .map((memberId) => {
+      const pct = memberPercentages[memberId] || 0;
+      const exactAmount = (totalAmount * pct) / 100;
+      const baseAmount = Math.floor(exactAmount);
+      const frac = exactAmount - baseAmount;
+      return { memberId, pct, baseAmount, frac };
+    });
+
+  const sumBase = allocations.reduce((acc, a) => acc + a.baseAmount, 0);
+  let remainder = totalAmount - sumBase;
+
+  // Distribute remainder tomans to items with highest fractional parts
+  allocations.sort((a, b) => b.frac - a.frac);
+  for (let i = 0; i < allocations.length && remainder > 0; i++) {
+    allocations[i].baseAmount += 1;
+    remainder--;
+  }
+
+  const splits: Split[] = allocations.map((a) => ({
+    memberId: a.memberId,
+    amount: a.baseAmount,
+    percentage: a.pct,
+  }));
+
+  return {
+    splits,
+    totalPercentage: 100,
+    isValid: true,
+  };
+}
+
+/**
+ * Computes splits based on integer shares / ratios (e.g. 1 share vs 2 shares).
+ * Distributes fractional remainder tomans cleanly so sum matches totalAmount exactly.
+ */
+export function calculateSharesSplits(
+  totalAmount: number,
+  memberShares: Record<string, number>
+): {
+  splits: Split[];
+  totalShares: number;
+  isValid: boolean;
+} {
+  const memberIds = Object.keys(memberShares);
+  let totalShares = 0;
+
+  for (const id of memberIds) {
+    const s = memberShares[id] || 0;
+    if (s > 0) totalShares += s;
+  }
+
+  const isValid = totalAmount > 0 && totalShares > 0;
+
+  if (!isValid) {
+    return { splits: [], totalShares, isValid: false };
+  }
+
+  const active = memberIds
+    .filter((id) => (memberShares[id] || 0) > 0)
+    .map((memberId) => {
+      const shares = memberShares[memberId];
+      const exactAmount = (totalAmount * shares) / totalShares;
+      const baseAmount = Math.floor(exactAmount);
+      const frac = exactAmount - baseAmount;
+      return { memberId, shares, baseAmount, frac };
+    });
+
+  const sumBase = active.reduce((acc, a) => acc + a.baseAmount, 0);
+  let remainder = totalAmount - sumBase;
+
+  // Distribute remainder tomans to items with largest fractional components
+  active.sort((a, b) => b.frac - a.frac);
+  for (let i = 0; i < active.length && remainder > 0; i++) {
+    active[i].baseAmount += 1;
+    remainder--;
+  }
+
+  const splits: Split[] = active.map((a) => ({
+    memberId: a.memberId,
+    amount: a.baseAmount,
+    percentage: Number(((a.baseAmount / totalAmount) * 100).toFixed(1)),
+    shares: a.shares,
+  }));
+
+  return {
+    splits,
+    totalShares,
+    isValid: true,
+  };
 }

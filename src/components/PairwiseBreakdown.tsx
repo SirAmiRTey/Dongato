@@ -6,29 +6,106 @@ import {
   SendHorizontal,
   Shield,
   UserX,
+  Sparkles,
+  GitCompare,
 } from 'lucide-react';
-import type { PairwiseBalance, Member } from '../types';
+import type { PairwiseBalance, Member, SettlementMode } from '../types';
 import { formatToman } from '../lib/calculations';
 
 interface PairwiseBreakdownProps {
   pairwiseBalances: PairwiseBalance[];
   members: Member[];
   onSettleWithMember: (memberId: string) => void;
+  settlementMode?: SettlementMode;
+  onToggleSettlementMode?: (mode: SettlementMode) => void;
 }
 
 export const PairwiseBreakdown: React.FC<PairwiseBreakdownProps> = ({
   pairwiseBalances,
   members,
   onSettleWithMember,
+  settlementMode = 'simplified',
+  onToggleSettlementMode,
 }) => {
   const getMember = (id: string) => members.find((m) => m.id === id);
+  const isAllSettled =
+    pairwiseBalances.length > 0 && pairwiseBalances.every((pb) => pb.amount === 0);
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-white">تراز دنگ مستقیم (P2P) با هم‌اتاقی‌ها</h3>
-        <span className="text-[11px] text-slate-400">محاسبه مستقیم و دوجانبه</span>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-bold text-white">تراز حساب با هم‌اتاقی‌ها</h3>
+            {settlementMode === 'simplified' ? (
+              <span className="text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full flex items-center gap-1">
+                <Sparkles className="w-2.5 h-2.5 text-emerald-400" />
+                حداقل تراکنش
+              </span>
+            ) : (
+              <span className="text-[10px] font-bold bg-blue-500/15 text-blue-300 border border-blue-500/30 px-2 py-0.5 rounded-full flex items-center gap-1">
+                <GitCompare className="w-2.5 h-2.5 text-blue-400" />
+                مستقیم دوطرفه
+              </span>
+            )}
+          </div>
+          <span className="text-[11px] text-slate-400 block mt-0.5">
+            {settlementMode === 'simplified'
+              ? 'حذف خودکار حلقه‌ها و تسویه بدهی‌ها با حداقل تعداد کارت‌به‌کارت ممکن'
+              : 'محاسبه تفکیک‌شده هزینه‌های مشترک مستقیماً بین هر دو هم‌اتاقی'}
+          </span>
+        </div>
+
+        {onToggleSettlementMode && (
+          <div
+            role="group"
+            aria-label="حالت محاسبه تسویه"
+            className="flex items-center bg-[#0b132b] p-1 rounded-xl border border-slate-700/60 self-start sm:self-auto"
+          >
+            <button
+              type="button"
+              onClick={() => onToggleSettlementMode('simplified')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                settlementMode === 'simplified'
+                  ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+              title="ساده‌سازی هوشمند بدهی‌ها و حذف حلقه‌ها"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>هوشمند</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleSettlementMode('direct')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                settlementMode === 'direct'
+                  ? 'bg-blue-500 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+              title="محاسبه مستقیم دوجانبه بدون تجمیع"
+            >
+              <GitCompare className="w-3 h-3" />
+              <span>مستقیم</span>
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Zero Debts Banner */}
+      {isAllSettled && (
+        <div className="p-3.5 rounded-2xl bg-emerald-950/20 border border-emerald-500/30 flex items-center gap-3 text-emerald-300">
+          <CheckCircle className="w-5 h-5 text-emerald-400 shrink-0" />
+          <div className="text-xs">
+            <span className="font-bold block text-sm">تمام حساب‌ها صاف و بی‌حساب است! 🎉</span>
+            <span className="text-slate-400">
+              {settlementMode === 'simplified'
+                ? 'در مدل حداقل تراکنش، هیچ بدهی فعالی بین شما و سایرین وجود ندارد.'
+                : 'هیچ بدهی مستقیمی بین شما و هم‌اتاقی‌هایتان وجود ندارد.'}
+            </span>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {pairwiseBalances.map((pb) => {

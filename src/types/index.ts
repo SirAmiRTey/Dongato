@@ -57,10 +57,14 @@ export interface Member {
   userId?: string; // Foreign key / link to auth user ID
 }
 
+export type SplitType = 'equal' | 'exact' | 'percentage' | 'shares';
+export type SettlementMode = 'simplified' | 'direct';
+
 export interface Split {
   memberId: string;
   amount: number;
   percentage?: number;
+  shares?: number;
   isFixed?: boolean;
 }
 

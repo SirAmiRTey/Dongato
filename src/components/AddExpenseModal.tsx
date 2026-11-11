@@ -15,10 +15,20 @@ import {
   Paperclip,
   Loader2,
   Trash2,
+  Equal,
+  Coins,
+  Percent,
+  PieChart,
+  Plus,
+  Minus,
+  AlertCircle,
 } from 'lucide-react';
-import type { Member, ExpenseCategory } from '../types';
+import type { Member, ExpenseCategory, SplitType } from '../types';
 import {
-  calculateSplitShares,
+  calculateEqualSplits,
+  calculateExactSplits,
+  calculatePercentageSplits,
+  calculateSharesSplits,
   formatToman,
   toPersianDigits,
   parseNumericInput,
@@ -37,7 +47,7 @@ interface AddExpenseModalProps {
     totalAmount: number;
     paidById: string;
     category: ExpenseCategory;
-    splits: { memberId: string; amount: number; percentage?: number }[];
+    splits: { memberId: string; amount: number; percentage?: number; shares?: number }[];
     notes?: string;
     receiptUrl?: string;
   }) => void;
@@ -72,6 +82,10 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
   const [paidById, setPaidById] = useState(currentUserId);
   const [category, setCategory] = useState<ExpenseCategory>('groceries');
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
+  const [splitType, setSplitType] = useState<SplitType>('equal');
+  const [exactAmounts, setExactAmounts] = useState<Record<string, number>>({});
+  const [percentages, setPercentages] = useState<Record<string, number>>({});
+  const [shares, setShares] = useState<Record<string, number>>({});
   const [notes, setNotes] = useState('');
   const [receiptUrl, setReceiptUrl] = useState<string | null>(null);
   const [receiptName, setReceiptName] = useState<string>('');
@@ -89,16 +103,133 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       const activeMemberIds = members.filter((m) => m.isActive).map((m) => m.id);
       setSelectedMemberIds(activeMemberIds);
       setPaidById(currentUserId);
+      setSplitType('equal');
+
+      const initialShares: Record<string, number> = {};
+      const initialPcts: Record<string, number> = {};
+      const initialExact: Record<string, number> = {};
+      activeMemberIds.forEach((id) => {
+        initialShares[id] = 1;
+        initialPcts[id] = 0;
+        initialExact[id] = 0;
+      });
+      setShares(initialShares);
+      setPercentages(initialPcts);
+      setExactAmounts(initialExact);
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, members, currentUserId]);
 
   const numericAmount = parseNumericInput(rawAmount);
-  const splits = useMemo(
-    () => calculateSplitShares(numericAmount, selectedMemberIds),
-    [numericAmount, selectedMemberIds]
-  );
+
+  const computedSplits = useMemo(() => {
+    if (splitType === 'equal') {
+      const res = calculateEqualSplits(numericAmount, selectedMemberIds);
+      return {
+        splits: res,
+        totalAllocated: numericAmount,
+        remaining: 0,
+        totalPercentage: 100,
+        totalShares: selectedMemberIds.length,
+        isValid: numericAmount > 0 && selectedMemberIds.length > 0,
+        errorMessage: selectedMemberIds.length === 0 ? 'حداقل یک نفر را انتخاب کنید' : null,
+      };
+    } else if (splitType === 'exact') {
+      const res = calculateExactSplits(numericAmount, exactAmounts);
+      return {
+        splits: res.splits,
+        totalAllocated: res.totalAllocated,
+        remaining: res.remaining,
+        totalPercentage: 100,
+        totalShares: 0,
+        isValid: res.isValid,
+        errorMessage:
+          numericAmount <= 0
+            ? 'لطفاً مبلغ کل فاکتور را وارد کنید'
+            : res.remaining !== 0
+            ? res.remaining > 0
+              ? `${formatToman(res.remaining)} هنوز تخصیص داده نشده است`
+              : `${formatToman(Math.abs(res.remaining))} بیش از کل مبلغ فاکتور است`
+            : null,
+      };
+    } else if (splitType === 'percentage') {
+      const res = calculatePercentageSplits(numericAmount, percentages);
+      return {
+        splits: res.splits,
+        totalAllocated: numericAmount,
+        remaining: 0,
+        totalPercentage: res.totalPercentage,
+        totalShares: 0,
+        isValid: res.isValid,
+        errorMessage:
+          numericAmount <= 0
+            ? 'لطفاً مبلغ کل فاکتور را وارد کنید'
+            : !res.isValid
+            ? `مجموع درصدها باید ۱۰۰٪ باشد (در حال حاضر ${toPersianDigits(res.totalPercentage)}٪)`
+            : null,
+      };
+    } else {
+      const res = calculateSharesSplits(numericAmount, shares);
+      return {
+        splits: res.splits,
+        totalAllocated: numericAmount,
+        remaining: 0,
+        totalPercentage: 100,
+        totalShares: res.totalShares,
+        isValid: res.isValid,
+        errorMessage:
+          numericAmount <= 0
+            ? 'لطفاً مبلغ کل فاکتور را وارد کنید'
+            : res.totalShares <= 0
+            ? 'مجموع سهام باید حداقل ۱ سهم باشد'
+            : null,
+      };
+    }
+  }, [splitType, numericAmount, selectedMemberIds, exactAmounts, percentages, shares]);
+
+  const splits = computedSplits.splits;
   const perPersonAmount = splits.length > 0 ? splits[0].amount : 0;
+
+  const handleTabSwitch = (newType: SplitType) => {
+    if (newType === splitType) return;
+    setError(null);
+
+    if (newType === 'exact') {
+      const currentSum = Object.values(exactAmounts).reduce((a, b) => a + b, 0);
+      if (currentSum === 0 && numericAmount > 0 && selectedMemberIds.length > 0) {
+        const equalShares = calculateEqualSplits(numericAmount, selectedMemberIds);
+        const nextExact: Record<string, number> = {};
+        equalShares.forEach((s) => {
+          nextExact[s.memberId] = s.amount;
+        });
+        setExactAmounts(nextExact);
+      }
+    } else if (newType === 'percentage') {
+      const currentSum = Object.values(percentages).reduce((a, b) => a + b, 0);
+      if (currentSum === 0 && selectedMemberIds.length > 0) {
+        const nextPcts: Record<string, number> = {};
+        const count = selectedMemberIds.length;
+        const basePct = Math.floor(100 / count);
+        let rem = 100 - basePct * count;
+        selectedMemberIds.forEach((id) => {
+          const extra = rem > 0 ? 1 : 0;
+          if (rem > 0) rem--;
+          nextPcts[id] = basePct + extra;
+        });
+        setPercentages(nextPcts);
+      }
+    } else if (newType === 'shares') {
+      const nextShares: Record<string, number> = { ...shares };
+      selectedMemberIds.forEach((id) => {
+        if (!nextShares[id] || nextShares[id] <= 0) {
+          nextShares[id] = 1;
+        }
+      });
+      setShares(nextShares);
+    }
+
+    setSplitType(newType);
+  };
 
   const handleAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
@@ -183,6 +314,60 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     setRawAmount(nextAmount);
   };
 
+  const handleExactAmountChange = (memberId: string, val: string) => {
+    const num = parseNumericInput(val);
+    setExactAmounts((prev) => ({
+      ...prev,
+      [memberId]: num,
+    }));
+  };
+
+  const handleAssignRemaining = (memberId: string) => {
+    const currentAllocated = Object.entries(exactAmounts).reduce(
+      (sum, [id, amt]) => sum + (id === memberId ? 0 : amt),
+      0
+    );
+    const needed = Math.max(0, numericAmount - currentAllocated);
+    setExactAmounts((prev) => ({
+      ...prev,
+      [memberId]: needed,
+    }));
+  };
+
+  const handlePercentageChange = (memberId: string, val: string) => {
+    const cleaned = val
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+      .replace(/[^0-9.]/g, '');
+    const num = parseFloat(cleaned) || 0;
+    setPercentages((prev) => ({
+      ...prev,
+      [memberId]: num,
+    }));
+  };
+
+  const handleFillRemainingPercentage = () => {
+    const active = activeMembers.map((m) => m.id);
+    const count = active.length;
+    if (count === 0) return;
+    const basePct = Math.floor(100 / count);
+    let rem = 100 - basePct * count;
+    const nextPcts: Record<string, number> = {};
+    active.forEach((id) => {
+      const extra = rem > 0 ? 1 : 0;
+      if (rem > 0) rem--;
+      nextPcts[id] = basePct + extra;
+    });
+    setPercentages(nextPcts);
+  };
+
+  const handleShareChange = (memberId: string, delta: number) => {
+    setShares((prev) => {
+      const current = prev[memberId] !== undefined ? prev[memberId] : 1;
+      const next = Math.max(0, current + delta);
+      return { ...prev, [memberId]: next };
+    });
+  };
+
   const handleFileProcess = async (file: File) => {
     if (!file.type.startsWith('image/')) {
       setReceiptError('تنها فایل‌های تصویری (JPG, PNG, WebP) مجاز هستند.');
@@ -200,8 +385,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     try {
       const url = await uploadReceiptImage(file, roomId);
       setReceiptUrl(url);
-    } catch (err: any) {
-      setReceiptError(err?.message || 'خطا در بارگذاری تصویر فاکتور');
+    } catch (err: unknown) {
+      setReceiptError(err instanceof Error ? err.message : 'خطا در بارگذاری تصویر فاکتور');
     } finally {
       setIsUploadingReceipt(false);
     }
@@ -229,8 +414,12 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       setError('لطفاً مبلغ معتبری وارد کنید');
       return;
     }
-    if (selectedMemberIds.length === 0) {
-      setError('حداقل یک نفر را برای تقسیم دنگ انتخاب کنید');
+    if (!computedSplits.isValid) {
+      setError(computedSplits.errorMessage || 'لطفاً تقسیم دنگ‌ها را کامل و معتبر کنید');
+      return;
+    }
+    if (splits.length === 0) {
+      setError('حداقل یک نفر باید در تقسیم دنگ سهیم باشد');
       return;
     }
 
@@ -387,76 +576,389 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
             </select>
           </div>
 
-          {/* Member Selection Chips & Live Preview */}
+          {/* Split Mode Selector & Input Views */}
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-slate-400" />
-                تقسیم بین چه کسانی؟ ({toPersianDigits(selectedMemberIds.length)} نفر)
+                روش تقسیم دنگ
               </label>
+              {splitType === 'equal' && (
+                <button
+                  type="button"
+                  onClick={handleSelectAll}
+                  className="text-xs text-emerald-400 hover:text-emerald-300 underline underline-offset-4"
+                >
+                  انتخاب همه ({toPersianDigits(activeMembers.length)} نفر)
+                </button>
+              )}
+            </div>
+
+            {/* Segmented Tab Bar */}
+            <div className="grid grid-cols-4 gap-1 p-1 bg-[#0b132b] rounded-xl border border-slate-700/70 mb-3">
               <button
                 type="button"
-                onClick={handleSelectAll}
-                className="text-xs text-emerald-400 hover:text-emerald-300 underline underline-offset-4"
+                onClick={() => handleTabSwitch('equal')}
+                className={`flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-xs font-bold transition-all ${
+                  splitType === 'equal'
+                    ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
               >
-                انتخاب همه
+                <Equal className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">مساوی</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTabSwitch('exact')}
+                className={`flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-xs font-bold transition-all ${
+                  splitType === 'exact'
+                    ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Coins className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">مبلغ دقیق</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTabSwitch('percentage')}
+                className={`flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-xs font-bold transition-all ${
+                  splitType === 'percentage'
+                    ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Percent className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">درصدی</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTabSwitch('shares')}
+                className={`flex items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-xs font-bold transition-all ${
+                  splitType === 'shares'
+                    ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <PieChart className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">ضریب/سهم</span>
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              {activeMembers.map((member) => {
-                const isSelected = selectedMemberIds.includes(member.id);
-                return (
-                  <button
-                    type="button"
-                    key={member.id}
-                    onClick={() => handleToggleMember(member.id)}
-                    className={`flex items-center justify-between p-2.5 rounded-xl border text-right transition-all ${
-                      isSelected
-                        ? 'bg-emerald-950/30 border-emerald-500/50 text-emerald-200'
-                        : 'bg-slate-800/40 border-slate-700/50 text-slate-400 opacity-60 hover:opacity-80'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 overflow-hidden">
-                      <div
-                        className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0 bg-gradient-to-br ${
-                          member.color || 'from-blue-500 to-indigo-600'
+            {/* TAB 1: EQUAL */}
+            {splitType === 'equal' && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  {activeMembers.map((member) => {
+                    const isSelected = selectedMemberIds.includes(member.id);
+                    return (
+                      <button
+                        type="button"
+                        key={member.id}
+                        onClick={() => handleToggleMember(member.id)}
+                        className={`flex items-center justify-between p-2.5 rounded-xl border text-right transition-all ${
+                          isSelected
+                            ? 'bg-emerald-950/30 border-emerald-500/50 text-emerald-200'
+                            : 'bg-slate-800/40 border-slate-700/50 text-slate-400 opacity-60 hover:opacity-80'
                         }`}
                       >
-                        {member.name.slice(0, 1)}
-                      </div>
-                      <span className="text-xs font-medium truncate">
-                        {member.name} {member.id === currentUserId ? '(شما)' : ''}
+                        <div className="flex items-center gap-2 overflow-hidden">
+                          <div
+                            className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0 bg-gradient-to-br ${
+                              member.color || 'from-blue-500 to-indigo-600'
+                            }`}
+                          >
+                            {member.name.slice(0, 1)}
+                          </div>
+                          <span className="text-xs font-medium truncate">
+                            {member.name} {member.id === currentUserId ? '(شما)' : ''}
+                          </span>
+                        </div>
+                        <div
+                          className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${
+                            isSelected
+                              ? 'bg-emerald-500 text-slate-900'
+                              : 'border border-slate-600'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {numericAmount > 0 && selectedMemberIds.length > 0 && (
+                  <div className="mt-3 p-3.5 rounded-xl bg-gradient-to-r from-emerald-950/40 to-slate-900 border border-emerald-500/30 flex items-center justify-between">
+                    <div>
+                      <span className="text-xs text-slate-400 block">سهم تقریبی هر فرد</span>
+                      <span className="text-sm font-bold text-emerald-400">
+                        {formatToman(perPersonAmount)}
                       </span>
                     </div>
-                    <div
-                      className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${
-                        isSelected
-                          ? 'bg-emerald-500 text-slate-900'
-                          : 'border border-slate-600'
-                      }`}
-                    >
-                      {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                    <div className="text-left">
+                      <span className="text-xs text-slate-400 block">تعداد افراد سهیم</span>
+                      <span className="text-xs font-medium text-slate-200">
+                        {toPersianDigits(selectedMemberIds.length)} نفر
+                      </span>
                     </div>
-                  </button>
-                );
-              })}
-            </div>
+                  </div>
+                )}
+              </>
+            )}
 
-            {/* Live Share Preview Box */}
-            {numericAmount > 0 && selectedMemberIds.length > 0 && (
-              <div className="mt-3 p-3.5 rounded-xl bg-gradient-to-r from-emerald-950/40 to-slate-900 border border-emerald-500/30 flex items-center justify-between">
-                <div>
-                  <span className="text-xs text-slate-400 block">سهم تقریبی هر فرد</span>
-                  <span className="text-sm font-bold text-emerald-400">
-                    {formatToman(perPersonAmount)}
+            {/* TAB 2: EXACT AMOUNTS */}
+            {splitType === 'exact' && (
+              <div className="space-y-2.5">
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between text-xs transition-colors ${
+                    numericAmount <= 0
+                      ? 'bg-slate-800/40 border-slate-700 text-slate-400'
+                      : computedSplits.remaining === 0
+                      ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-300'
+                      : computedSplits.remaining && computedSplits.remaining > 0
+                      ? 'bg-amber-950/30 border-amber-500/40 text-amber-300'
+                      : 'bg-rose-950/30 border-rose-500/40 text-rose-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-medium">
+                    {computedSplits.remaining === 0 && numericAmount > 0 ? (
+                      <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {numericAmount <= 0
+                        ? 'ابتدا مبلغ کل فاکتور را در بالا وارد کنید'
+                        : computedSplits.remaining === 0
+                        ? 'تطابق کامل مبالغ با فاکتور ✓'
+                        : computedSplits.remaining && computedSplits.remaining > 0
+                        ? `${formatToman(computedSplits.remaining)} هنوز تخصیص نیافته`
+                        : `${formatToman(Math.abs(computedSplits.remaining || 0))} مازاد بر کل فاکتور`}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-bold shrink-0">
+                    {formatToman(computedSplits.totalAllocated || 0)} / {formatToman(numericAmount)}
                   </span>
                 </div>
-                <div className="text-left">
-                  <span className="text-xs text-slate-400 block">تعداد افراد سهیم</span>
-                  <span className="text-xs font-medium text-slate-200">
-                    {toPersianDigits(selectedMemberIds.length)} نفر
-                  </span>
+
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                  {activeMembers.map((member) => {
+                    const amount = exactAmounts[member.id] || 0;
+                    return (
+                      <div
+                        key={member.id}
+                        className="p-2 rounded-xl bg-slate-800/40 border border-slate-700/60 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div
+                            className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0 bg-gradient-to-br ${
+                              member.color || 'from-blue-500 to-indigo-600'
+                            }`}
+                          >
+                            {member.name.slice(0, 1)}
+                          </div>
+                          <span className="text-xs font-medium text-slate-200 truncate">
+                            {member.name} {member.id === currentUserId ? '(شما)' : ''}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {computedSplits.remaining && computedSplits.remaining > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => handleAssignRemaining(member.id)}
+                              className="text-[10px] text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 px-2 py-1 rounded-lg transition-colors"
+                              title="تخصیص مانده به این فرد"
+                            >
+                              + مانده
+                            </button>
+                          ) : null}
+                          <div className="relative">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={amount > 0 ? formatAmount(amount) : ''}
+                              onChange={(e) => handleExactAmountChange(member.id, e.target.value)}
+                              placeholder="۰"
+                              className="w-28 sm:w-32 px-2.5 py-1.5 bg-[#0b132b] border border-slate-700 rounded-lg text-white text-xs font-bold text-left focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-400 transition-all placeholder:text-slate-600"
+                            />
+                            <span className="text-[10px] text-slate-400 absolute left-2 top-2 pointer-events-none">
+                              تومان
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: PERCENTAGE */}
+            {splitType === 'percentage' && (
+              <div className="space-y-2.5">
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between text-xs transition-colors ${
+                    numericAmount <= 0
+                      ? 'bg-slate-800/40 border-slate-700 text-slate-400'
+                      : computedSplits.isValid
+                      ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-300'
+                      : 'bg-rose-950/30 border-rose-500/40 text-rose-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-medium">
+                    {computedSplits.isValid ? (
+                      <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {computedSplits.isValid
+                        ? 'مجموع درصدها ۱۰۰٪ و معتبر است ✓'
+                        : `مجموع: ${toPersianDigits(computedSplits.totalPercentage || 0)}٪ (باید ۱۰۰٪ باشد)`}
+                    </span>
+                  </div>
+                  {computedSplits.totalPercentage !== 100 && (
+                    <button
+                      type="button"
+                      onClick={handleFillRemainingPercentage}
+                      className="text-[11px] font-bold underline text-emerald-400 shrink-0"
+                    >
+                      تقسیم مساوی درصدها
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                  {activeMembers.map((member) => {
+                    const pct = percentages[member.id] || 0;
+                    const calculatedShare =
+                      numericAmount > 0 && pct > 0
+                        ? Math.round((numericAmount * pct) / 100)
+                        : 0;
+
+                    return (
+                      <div
+                        key={member.id}
+                        className="p-2 rounded-xl bg-slate-800/40 border border-slate-700/60 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div
+                            className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0 bg-gradient-to-br ${
+                              member.color || 'from-blue-500 to-indigo-600'
+                            }`}
+                          >
+                            {member.name.slice(0, 1)}
+                          </div>
+                          <div>
+                            <span className="text-xs font-medium text-slate-200 block truncate">
+                              {member.name} {member.id === currentUserId ? '(شما)' : ''}
+                            </span>
+                            {calculatedShare > 0 && (
+                              <span className="text-[10px] text-emerald-400 font-bold block">
+                                {formatToman(calculatedShare)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="relative">
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              step="any"
+                              value={pct > 0 ? pct : ''}
+                              onChange={(e) => handlePercentageChange(member.id, e.target.value)}
+                              placeholder="۰"
+                              className="w-20 px-2.5 py-1.5 bg-[#0b132b] border border-slate-700 rounded-lg text-white text-xs font-bold text-left focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-400 transition-all placeholder:text-slate-600"
+                            />
+                            <span className="text-xs text-slate-400 absolute left-2 top-2 pointer-events-none">
+                              ٪
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 4: SHARES / RATIO */}
+            {splitType === 'shares' && (
+              <div className="space-y-2.5">
+                <div className="p-3 rounded-xl border bg-slate-800/40 border-slate-700 flex items-center justify-between text-xs text-slate-300">
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <PieChart className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>مجموع سهام: {toPersianDigits(computedSplits.totalShares || 0)} سهم</span>
+                  </div>
+                  {numericAmount > 0 && computedSplits.totalShares && computedSplits.totalShares > 0 ? (
+                    <span className="text-[11px] font-bold text-emerald-400">
+                      هر ۱ سهم = {formatToman(Math.floor(numericAmount / computedSplits.totalShares))}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                  {activeMembers.map((member) => {
+                    const s = shares[member.id] !== undefined ? shares[member.id] : 1;
+                    const calculatedShare =
+                      numericAmount > 0 && computedSplits.totalShares && computedSplits.totalShares > 0 && s > 0
+                        ? Math.floor((numericAmount * s) / computedSplits.totalShares)
+                        : 0;
+
+                    return (
+                      <div
+                        key={member.id}
+                        className="p-2 rounded-xl bg-slate-800/40 border border-slate-700/60 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div
+                            className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0 bg-gradient-to-br ${
+                              member.color || 'from-blue-500 to-indigo-600'
+                            }`}
+                          >
+                            {member.name.slice(0, 1)}
+                          </div>
+                          <div>
+                            <span className="text-xs font-medium text-slate-200 block truncate">
+                              {member.name} {member.id === currentUserId ? '(شما)' : ''}
+                            </span>
+                            {calculatedShare > 0 && (
+                              <span className="text-[10px] text-emerald-400 font-bold block">
+                                {formatToman(calculatedShare)} ({toPersianDigits(s)} سهم)
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0 bg-[#0b132b] p-1 rounded-lg border border-slate-700">
+                          <button
+                            type="button"
+                            onClick={() => handleShareChange(member.id, -1)}
+                            disabled={s <= 0}
+                            className="w-6 h-6 rounded flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <span className="w-7 text-center font-bold text-xs text-white">
+                            {toPersianDigits(s)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleShareChange(member.id, 1)}
+                            className="w-6 h-6 rounded flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

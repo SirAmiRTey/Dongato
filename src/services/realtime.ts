@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 
@@ -17,6 +17,17 @@ export function useRoomSubscription({
   currentUserId,
   onRefreshNeeded,
 }: UseRoomSubscriptionOptions) {
+  const currentUserIdRef = useRef(currentUserId);
+  const onRefreshNeededRef = useRef(onRefreshNeeded);
+
+  useEffect(() => {
+    currentUserIdRef.current = currentUserId;
+  }, [currentUserId]);
+
+  useEffect(() => {
+    onRefreshNeededRef.current = onRefreshNeeded;
+  }, [onRefreshNeeded]);
+
   useEffect(() => {
     if (!roomId) return;
 
@@ -35,7 +46,7 @@ export function useRoomSubscription({
         const toSend = pendingNotice;
         pendingNotice = undefined;
         debounceTimer = null;
-        onRefreshNeeded(toSend);
+        onRefreshNeededRef.current(toSend);
       }, 500);
     };
 
@@ -49,9 +60,10 @@ export function useRoomSubscription({
           (payload) => {
             const newRecord = payload.new as Record<string, unknown> | null;
             const oldRecord = payload.old as Record<string, unknown> | null;
+            const uid = currentUserIdRef.current;
             const isOwnChange =
-              (newRecord && newRecord['paid_by_id'] === currentUserId) ||
-              (oldRecord && oldRecord['paid_by_id'] === currentUserId);
+              (newRecord && newRecord['paid_by_id'] === uid) ||
+              (oldRecord && oldRecord['paid_by_id'] === uid);
 
             // Ignore own changes (handled cleanly by local mutation handlers)
             if (!isOwnChange) {
@@ -68,7 +80,7 @@ export function useRoomSubscription({
           { event: '*', schema: 'public', table: 'settlements', filter: `room_id=eq.${roomId}` },
           (payload) => {
             const newRecord = payload.new as Record<string, unknown> | null;
-            const isOwnPayer = newRecord && newRecord['payer_id'] === currentUserId;
+            const isOwnPayer = newRecord && newRecord['payer_id'] === currentUserIdRef.current;
             if (!isOwnPayer) {
               triggerDebouncedRefresh({
                 title: 'تغییر وضعیت تسویه',
@@ -94,13 +106,17 @@ export function useRoomSubscription({
           { event: 'INSERT', schema: 'public', table: 'activity_logs', filter: `room_id=eq.${roomId}` },
           (payload) => {
             const newRecord = payload.new as Record<string, unknown> | null;
-            const isOwnLog = newRecord && newRecord['actor_id'] === currentUserId;
+            const isOwnLog = newRecord && newRecord['actor_id'] === currentUserIdRef.current;
             if (!isOwnLog) {
               triggerDebouncedRefresh();
             }
           }
         )
-        .subscribe();
+        .subscribe((status) => {
+          if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            // Gracefully handled in environments without a dedicated Realtime WebSocket server
+          }
+        });
     }
 
     // Cross-tab synchronization listener (for fallback and local multi-window testing)
@@ -120,5 +136,5 @@ export function useRoomSubscription({
       }
       window.removeEventListener('storage', handleStorageChange);
     };
-  }, [roomId, currentUserId, onRefreshNeeded]);
+  }, [roomId]);
 }
