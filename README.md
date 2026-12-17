@@ -1,7 +1,10 @@
 # Dongato (دنگاتو)
 
 > Real-time bilateral expense tracker and fair cost-sharing platform designed specifically for shared student flats, dorms, and roommate living.
+>
+> **Live Demo:** [dongato.noxt.ir](https://dongato.noxt.ir) · **Case Study:** [siramirtey.ir/projects/dongato](https://siramirtey.ir/projects/dongato)
 
+[![CI](https://github.com/SirAmiRTey/Dongato/actions/workflows/ci.yml/badge.svg)](https://github.com/SirAmiRTey/Dongato/actions/workflows/ci.yml)
 [![React](https://img.shields.io/badge/React-19.0-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-6.2-646CFF?logo=vite&logoColor=white)](https://vitejs.dev/)
