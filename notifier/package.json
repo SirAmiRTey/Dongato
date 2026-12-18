@@ -1,6 +1,6 @@
 {
   "name": "dongato-notifier",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Asynchronous outbox email notification engine for Dongato",
   "main": "worker.js",
   "type": "module",
